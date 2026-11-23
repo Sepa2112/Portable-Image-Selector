@@ -1,0 +1,78 @@
+# --- OS ---
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store
+._*
+
+# --- Editors / IDE ---
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
+
+# --- Local agent / tooling ---
+.mimocode/
+.cron-lock
+
+# --- Secrets & local env ---
+.env
+.env.*
+!.env.example
+*.local
+secrets.json
+
+# --- Node / frontend ---
+node_modules/
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.pnpm-store/
+dist/
+dist-ssr/
+.vite/
+*.tsbuildinfo
+
+# --- Python (scripts / tooling) ---
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+
+# --- Rust / Tauri ---
+target/
+**/gen/schemas/
+frontend/dist/
+src-tauri/WixTools/
+src-tauri/Frameworks/
+*.pdb
+
+# --- Builds & installers (keep portable zip out of git if large) ---
+release/
+out/
+*.msi
+*.exe
+*.dmg
+*.AppImage
+# uncomment if you commit portable zips only via Releases
+# *.zip
+
+# --- Logs & caches ---
+*.log
+.cache/
+.cache-*/
+tmp/
+temp/
+
+# App export output
+assets/photos/selected/
+assets/selected/
+
+# Local-only design mocks
+design-options/

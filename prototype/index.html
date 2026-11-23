@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1440, initial-scale=1" />
+<title>Selector · 接触印相工作台</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    background: #14161a;
+    color: #e7e9ee;
+    user-select: none;
+  }
+  .app {
+    width: 100vw;
+    height: 100vh;
+    min-width: 1100px;
+    min-height: 720px;
+    display: grid;
+    grid-template-columns: 420px 1fr;
+    grid-template-rows: 56px 1fr 56px;
+    background: #14161a;
+  }
+
+  header {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    background: #191c22;
+    border-bottom: 1px solid #262a32;
+  }
+  .left-cluster, .right-cluster {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .title { font-size: 14px; font-weight: 650; letter-spacing: 0.01em; }
+  .sub {
+    font-size: 12px;
+    color: #8d94a1;
+    padding-left: 12px;
+    border-left: 1px solid #2c313a;
+    font-variant-numeric: tabular-nums;
+  }
+  .seg {
+    display: flex;
+    background: #101216;
+    border: 1px solid #2a2f38;
+    border-radius: 10px;
+    padding: 3px;
+    gap: 2px;
+  }
+  .seg button {
+    border: 0;
+    background: transparent;
+    color: #9aa1ad;
+    font-size: 12px;
+    padding: 6px 12px;
+    border-radius: 7px;
+    font-family: inherit;
+    cursor: pointer;
+  }
+  .seg button:hover { color: #d0d5dd; }
+  .seg button.active {
+    background: #2b3340;
+    color: #f0f2f5;
+    font-weight: 600;
+  }
+  .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 9px;
+    background: #3b6fd4;
+    color: white;
+    font-size: 13px;
+    font-weight: 600;
+    border: 0;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .btn-primary:hover { background: #4a7fe0; }
+  .btn-primary:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .btn-primary .n {
+    background: rgba(255,255,255,0.18);
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sheet {
+    grid-row: 2;
+    grid-column: 1;
+    overflow: hidden;
+    background: #101216;
+    border-right: 1px solid #262a32;
+    display: flex;
+    flex-direction: column;
+  }
+  .sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 14px 8px;
+    font-size: 11px;
+    color: #7f8794;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    font-weight: 600;
+    flex: 0 0 auto;
+  }
+  .grid {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0 12px 12px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    align-content: start;
+  }
+  .grid::-webkit-scrollbar { width: 8px; }
+  .grid::-webkit-scrollbar-thumb {
+    background: #2a2f38;
+    border-radius: 999px;
+  }
+  .cell {
+    position: relative;
+    aspect-ratio: 4 / 3;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #1c2027;
+    cursor: pointer;
+  }
+  .cell img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    pointer-events: none;
+  }
+  .cell.selected {
+    outline: 2px solid #5b8def;
+    outline-offset: 1px;
+  }
+  .cell.selected::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: rgba(91,141,239,0.12);
+    pointer-events: none;
+  }
+  .cell:hover:not(.selected) {
+    outline: 1px solid #3d4554;
+    outline-offset: 1px;
+  }
+  .badge {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    width: 18px; height: 18px;
+    border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 10px;
+    font-weight: 800;
+    pointer-events: none;
+  }
+  .badge.k { background: #16a34a; color: #052e16; }
+  .badge.x { background: #e11d48; color: #fff0f3; }
+  .badge.s {
+    right: 6px; left: auto;
+    background: rgba(20,18,8,0.82);
+    color: #f5c542;
+    width: auto;
+    padding: 0 5px;
+    border-radius: 4px;
+    font-size: 9px;
+  }
+
+  .main {
+    grid-row: 2;
+    grid-column: 2;
+    display: grid;
+    grid-template-rows: 1fr 120px;
+    min-width: 0;
+    background: #0e1014;
+  }
+  .preview {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 28px 36px 12px;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+  }
+  .preview img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    border-radius: 3px;
+    box-shadow: 0 18px 50px rgba(0,0,0,0.45);
+    transition: transform 0.15s ease;
+    transform-origin: center center;
+    cursor: zoom-in;
+  }
+  .preview img.zoomed {
+    transform: scale(1.75);
+    cursor: zoom-out;
+  }
+  .status-pill {
+    position: absolute;
+    top: 24px;
+    right: 36px;
+    display: none;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid transparent;
+  }
+  .status-pill.show { display: flex; }
+  .status-pill.keep {
+    background: rgba(22, 163, 74, 0.15);
+    border-color: rgba(34, 197, 94, 0.35);
+    color: #86efac;
+  }
+  .status-pill.reject {
+    background: rgba(225, 29, 72, 0.12);
+    border-color: rgba(225, 29, 72, 0.35);
+    color: #fda4af;
+  }
+  .status-pill .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+  }
+  .status-pill.keep .dot { background: #22c55e; }
+  .status-pill.reject .dot { background: #f43f5e; }
+
+  .toast {
+    position: absolute;
+    left: 50%;
+    bottom: 28px;
+    transform: translateX(-50%) translateY(12px);
+    opacity: 0;
+    pointer-events: none;
+    padding: 10px 16px;
+    border-radius: 10px;
+    background: rgba(20, 22, 28, 0.92);
+    border: 1px solid #2c313a;
+    color: #e7e9ee;
+    font-size: 13px;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+    z-index: 20;
+  }
+  .toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  .strip {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 28px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-top: 1px solid #23272f;
+    background: #12151a;
+  }
+  .strip::-webkit-scrollbar { height: 6px; }
+  .strip::-webkit-scrollbar-thumb {
+    background: #2a2f38;
+    border-radius: 999px;
+  }
+  .thumb {
+    position: relative;
+    width: 108px;
+    height: 80px;
+    border-radius: 5px;
+    overflow: hidden;
+    flex: 0 0 auto;
+    background: #1b1f26;
+    cursor: pointer;
+  }
+  .thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    pointer-events: none;
+  }
+  .thumb.current {
+    outline: 2px solid #5b8def;
+    outline-offset: 1px;
+  }
+  .thumb .tag {
+    position: absolute;
+    bottom: 4px;
+    right: 4px;
+    font-size: 9px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: rgba(0,0,0,0.65);
+    color: #d1d5db;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+  .thumb .mini-k {
+    position: absolute;
+    top: 4px; left: 4px;
+    width: 12px; height: 12px;
+    border-radius: 50%;
+    background: #16a34a;
+    border: 1px solid rgba(0,0,0,0.25);
+  }
+  .thumb .mini-x {
+    position: absolute;
+    top: 4px; left: 4px;
+    width: 12px; height: 12px;
+    border-radius: 50%;
+    background: #e11d48;
+    border: 1px solid rgba(0,0,0,0.25);
+  }
+
+  footer {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    background: #191c22;
+    border-top: 1px solid #262a32;
+    font-size: 12px;
+    color: #8d94a1;
+  }
+  .legend { display: flex; gap: 16px; align-items: center; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: #101216;
+    border: 1px solid #2c313a;
+    border-bottom-width: 2px;
+    color: #d5dae3;
+    font-family: inherit;
+    font-size: 10px;
+    font-weight: 650;
+  }
+  .stars { display: flex; gap: 4px; }
+  .stars button {
+    border: 0;
+    background: transparent;
+    color: #4b5260;
+    font-size: 16px;
+    cursor: pointer;
+    padding: 2px 3px;
+    font-family: inherit;
+  }
+  .stars button.on { color: #f5c542; }
+  .stars button:hover { color: #f5c542; }
+  .counts { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="left-cluster">
+        <div class="title">京都行 · 筛选</div>
+        <div class="sub" id="folderMeta">D:\Photos\2026-10 京都行 · 18 张 · 本地文件夹</div>
+      </div>
+      <div class="right-cluster">
+        <div class="seg" id="filters" role="tablist">
+          <button data-filter="all" class="active" role="tab">全部</button>
+          <button data-filter="pending" role="tab">未定</button>
+          <button data-filter="keep" role="tab">保留</button>
+          <button data-filter="reject" role="tab">丢弃</button>
+        </div>
+        <button class="btn-primary" id="exportBtn">导出选中 <span class="n" id="exportCount">0</span></button>
+      </div>
+    </header>
+
+    <aside class="sheet">
+      <div class="sheet-head">
+        <span>接触印相</span>
+        <span id="sheetStats">0 保留 · 0 弃</span>
+      </div>
+      <div class="grid" id="grid"></div>
+    </aside>
+
+    <main class="main">
+      <div class="preview" id="previewWrap">
+        <div class="status-pill" id="statusPill">
+          <span class="dot"></span>
+          <span id="statusText">未定</span>
+        </div>
+        <img id="previewImg" alt="当前预览" draggable="false" />
+        <div class="toast" id="toast"></div>
+      </div>
+      <div class="strip" id="strip"></div>
+    </main>
+
+    <footer>
+      <div class="legend">
+        <span><kbd>←</kbd><kbd>→</kbd> 翻图</span>
+        <span><kbd>K</kbd> 保留</span>
+        <span><kbd>X</kbd> 丢弃</span>
+        <span><kbd>U</kbd> 撤销</span>
+        <span><kbd>空格</kbd> 放大</span>
+        <span><kbd>1</kbd>–<kbd>5</kbd> 星级</span>
+        <span><kbd>Enter</kbd> 导出</span>
+      </div>
+      <div class="stars" id="starBar" aria-label="星级">
+        <button data-star="1">★</button>
+        <button data-star="2">★</button>
+        <button data-star="3">★</button>
+        <button data-star="4">★</button>
+        <button data-star="5">★</button>
+      </div>
+      <div class="counts" id="progressText">1 / 18</div>
+    </footer>
+  </div>
+
+<script>
+(function () {
+  const files = [
+    "img1.jpg", "img2.jpg", "img3.jpg",
+    "img4.jpg", "img5.jpg", "img6.jpg",
+    "img7.jpg", "img8.jpg", "img9.jpg",
+  ];
+
+  const photos = [];
+  for (let i = 0; i < 18; i++) {
+    photos.push({
+      id: i,
+      src: files[i % files.length],
+      name: "IMG_" + (2840 + i) + ".CR3",
+      meta: "45.2 MP · 2026-10-12 " + String(16 + Math.floor(i / 6)).padStart(2, "0") + ":" + String((10 + i * 3) % 60).padStart(2, "0"),
+      status: "pending", // pending | keep | reject
+      stars: 0,
+    });
+  }
+
+  // Seed a little history so the first screen looks lived-in
+  photos[0].status = "keep"; photos[0].stars = 2;
+  photos[1].status = "reject";
+  photos[2].status = "keep"; photos[2].stars = 3;
+  photos[3].status = "reject";
+  photos[5].status = "keep";
+  photos[7].status = "reject";
+  photos[8].status = "keep"; photos[8].stars = 5;
+
+  let currentId = 4;
+  let filter = "all";
+  let zoomed = false;
+  const undoStack = [];
+
+  const $ = (id) => document.getElementById(id);
+  const grid = $("grid");
+  const strip = $("strip");
+  const previewImg = $("previewImg");
+  const statusPill = $("statusPill");
+  const statusText = $("statusText");
+  const toastEl = $("toast");
+  const starBar = $("starBar");
+
+  function filtered() {
+    if (filter === "all") return photos;
+    return photos.filter((p) => p.status === filter);
+  }
+
+  function statusLabel(s) {
+    return s === "keep" ? "已保留" : s === "reject" ? "已丢弃" : "未定";
+  }
+
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => toastEl.classList.remove("show"), 1400);
+  }
+
+  function renderGrid() {
+    const list = filtered();
+    grid.innerHTML = "";
+    list.forEach((p) => {
+      const cell = document.createElement("div");
+      cell.className = "cell" + (p.id === currentId ? " selected" : "");
+      cell.dataset.id = p.id;
+
+      const img = document.createElement("img");
+      img.src = p.src;
+      img.alt = p.name;
+      cell.appendChild(img);
+
+      if (p.status === "keep") {
+        const b = document.createElement("span");
+        b.className = "badge k";
+        b.textContent = "K";
+        cell.appendChild(b);
+      } else if (p.status === "reject") {
+        const b = document.createElement("span");
+        b.className = "badge x";
+        b.textContent = "X";
+        cell.appendChild(b);
+      }
+      if (p.stars > 0) {
+        const s = document.createElement("span");
+        s.className = "badge s";
+        s.textContent = "★" + p.stars;
+        cell.appendChild(s);
+      }
+
+      cell.addEventListener("click", () => selectPhoto(p.id));
+      grid.appendChild(cell);
+    });
+  }
+
+  function renderStrip() {
+    strip.innerHTML = "";
+    photos.forEach((p) => {
+      const t = document.createElement("div");
+      t.className = "thumb" + (p.id === currentId ? " current" : "");
+      t.dataset.id = p.id;
+
+      const img = document.createElement("img");
+      img.src = p.src;
+      img.alt = "";
+      t.appendChild(img);
+
+      if (p.status === "keep") {
+        const m = document.createElement("span");
+        m.className = "mini-k";
+        t.appendChild(m);
+      } else if (p.status === "reject") {
+        const m = document.createElement("span");
+        m.className = "mini-x";
+        t.appendChild(m);
+      }
+
+      const tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = p.name.replace("IMG_", "").replace(".CR3", "");
+      t.appendChild(tag);
+
+      t.addEventListener("click", () => selectPhoto(p.id));
+      strip.appendChild(t);
+    });
+
+    const cur = strip.querySelector(".thumb.current");
+    if (cur) {
+      const stripEl = strip;
+      const left = cur.offsetLeft - stripEl.clientWidth / 2 + cur.clientWidth / 2;
+      stripEl.scrollTo({ left, behavior: "auto" });
+    }
+  }
+
+  function renderPreview() {
+    const p = photos.find((x) => x.id === currentId);
+    if (!p) return;
+    previewImg.src = p.src;
+    previewImg.classList.toggle("zoomed", zoomed);
+    previewImg.alt = p.name;
+
+    statusPill.classList.remove("keep", "reject", "show");
+    if (p.status === "keep") {
+      statusPill.classList.add("keep", "show");
+      statusText.textContent = "已保留" + (p.stars ? " · ★" + p.stars : "");
+    } else if (p.status === "reject") {
+      statusPill.classList.add("reject", "show");
+      statusText.textContent = "已丢弃";
+    }
+
+    starBar.querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("on", Number(b.dataset.star) <= p.stars);
+    });
+  }
+
+  function renderFooter() {
+    const keep = photos.filter((p) => p.status === "keep").length;
+    const reject = photos.filter((p) => p.status === "reject").length;
+    const pending = photos.length - keep - reject;
+    $("sheetStats").textContent = keep + " 保留 · " + reject + " 弃";
+    $("exportCount").textContent = keep;
+    $("exportBtn").disabled = keep === 0;
+    $("progressText").textContent =
+      "未定 " + pending + " · 保留 " + keep + " · 丢弃 " + reject + " · " + (currentId + 1) + "/" + photos.length;
+  }
+
+  function renderAll() {
+    renderGrid();
+    renderStrip();
+    renderPreview();
+    renderFooter();
+  }
+
+  function selectPhoto(id) {
+    currentId = id;
+    zoomed = false;
+    renderAll();
+  }
+
+  function pushUndo(id, patch) {
+    undoStack.push({ id, patch });
+    if (undoStack.length > 50) undoStack.shift();
+  }
+
+  function markStatus(status) {
+    const p = photos.find((x) => x.id === currentId);
+    if (!p) return;
+    const prev = { status: p.status, stars: p.stars };
+    p.status = status;
+    pushUndo(currentId, prev);
+    showToast(status === "keep" ? "已保留 " + p.name : "已丢弃 " + p.name);
+    renderAll();
+    // Advance to next pending after a short beat, like real culling tools
+    setTimeout(() => {
+      const idx = photos.findIndex((x) => x.id === currentId);
+      const next = photos.slice(idx + 1).find((x) => x.status === "pending")
+        || photos.find((x) => x.status === "pending");
+      if (next) selectPhoto(next.id);
+    }, 160);
+  }
+
+  function setStars(n) {
+    const p = photos.find((x) => x.id === currentId);
+    if (!p) return;
+    const prev = { status: p.status, stars: p.stars };
+    p.stars = n;
+    pushUndo(currentId, prev);
+    showToast(n ? "★" + n : "清除星级");
+    renderAll();
+  }
+
+  function step(delta) {
+    const list = filtered();
+    if (!list.length) return;
+    const pos = list.findIndex((p) => p.id === currentId);
+    const nextPos = pos < 0 ? 0 : (pos + delta + list.length) % list.length;
+    selectPhoto(list[nextPos].id);
+  }
+
+  function undo() {
+    const last = undoStack.pop();
+    if (!last) {
+      showToast("没有可撤销的操作");
+      return;
+    }
+    const p = photos.find((x) => x.id === last.id);
+    if (!p) return;
+    p.status = last.patch.status;
+    p.stars = last.patch.stars;
+    currentId = last.id;
+    showToast("已撤销");
+    renderAll();
+  }
+
+  function toggleZoom() {
+    zoomed = !zoomed;
+    previewImg.classList.toggle("zoomed", zoomed);
+    showToast(zoomed ? "100% 视图" : "适应窗口");
+  }
+
+  function exportKeepers() {
+    const keepers = photos.filter((p) => p.status === "keep");
+    if (!keepers.length) {
+      showToast("还没有保留的图片");
+      return;
+    }
+    showToast("已导出 " + keepers.length + " 张到「输出\\已选」（原型模拟）");
+  }
+
+  // Events
+  $("filters").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-filter]");
+    if (!btn) return;
+    filter = btn.dataset.filter;
+    $("filters").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+    const list = filtered();
+    if (list.length && !list.some((p) => p.id === currentId)) {
+      currentId = list[0].id;
+    }
+    renderAll();
+  });
+
+  starBar.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-star]");
+    if (!btn) return;
+    setStars(Number(btn.dataset.star));
+  });
+
+  previewImg.addEventListener("click", toggleZoom);
+  $("exportBtn").addEventListener("click", exportKeepers);
+
+  document.addEventListener("keydown", (e) => {
+    if (e.target.matches("input, textarea")) return;
+    const k = e.key.toLowerCase();
+
+    if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); return; }
+    if (e.key === "ArrowRight") { e.preventDefault(); step(1); return; }
+    if (k === "k") { e.preventDefault(); markStatus("keep"); return; }
+    if (k === "x") { e.preventDefault(); markStatus("reject"); return; }
+    if (k === "u") { e.preventDefault(); undo(); return; }
+    if (k === " ") { e.preventDefault(); toggleZoom(); return; }
+    if (k === "enter") { e.preventDefault(); exportKeepers(); return; }
+    if (k >= "1" && k <= "5") { e.preventDefault(); setStars(Number(k)); return; }
+    if (k === "0") { e.preventDefault(); setStars(0); return; }
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

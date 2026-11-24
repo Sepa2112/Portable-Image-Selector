@@ -57,6 +57,16 @@ export const exportMode = ref<"copy" | "move">("copy");
 export const exportDest = ref("");
 export const minStars = ref(0);
 
+/** Theme state */
+export const theme = ref<"dark" | "light">(
+  (localStorage.getItem("theme") as "dark" | "light") || "light",
+);
+
+export function toggleTheme() {
+  theme.value = theme.value === "dark" ? "light" : "dark";
+  localStorage.setItem("theme", theme.value);
+}
+
 let toastTimer: number | undefined;
 let nextId = 1;
 
@@ -204,15 +214,6 @@ export async function pickFolder() {
     await loadDir(dir);
   } catch (err) {
     showToast(`无法打开文件夹：${err}`);
-  }
-}
-
-export async function loadDemoAssets() {
-  try {
-    const dir = await invoke<string>("demo_dir");
-    await loadDir(dir);
-  } catch {
-    /* user can still pick a folder */
   }
 }
 

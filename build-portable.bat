@@ -1,8 +1,8 @@
 @echo off
 setlocal EnableExtensions
-REM Build Windows portable package for Selector.
+REM Build Windows portable package for ImageSelector.
 REM Usage: build-portable.bat
-REM Output: dist\Selector-portable\Selector.exe and dist\Selector-portable-win64.zip
+REM Output: dist\ImageSelector-portable\ImageSelector.exe and dist\ImageSelector-portable-win64.zip
 
 set "ROOT=%~dp0"
 set "APP=%ROOT%app"
@@ -24,16 +24,16 @@ set "EXE=%APP%\src-tauri\target\release\app.exe"
 if not exist "%EXE%" goto :no_exe
 
 set "DIST=%ROOT%dist"
-set "PORTABLE=%DIST%\Selector-portable"
-set "ZIP=%DIST%\Selector-portable-win64.zip"
+set "PORTABLE=%DIST%\ImageSelector-portable"
+set "ZIP=%DIST%\ImageSelector-portable-win64.zip"
 
 if not exist "%PORTABLE%" mkdir "%PORTABLE%"
-copy /Y "%EXE%" "%PORTABLE%\Selector.exe" >nul
+copy /Y "%EXE%" "%PORTABLE%\ImageSelector.exe" >nul
 
 if exist "%ZIP%" del /F /Q "%ZIP%"
 
 pushd "%PORTABLE%"
-tar -a -cf "%ZIP%" Selector.exe
+tar -a -cf "%ZIP%" ImageSelector.exe
 if errorlevel 1 goto :zip_fail
 popd
 

@@ -1,4 +1,4 @@
-# Selector
+# ImageSelector
 
 **English** | [中文](./README.zh-CN.md)
 
@@ -41,8 +41,8 @@ build-portable.bat
 
 Outputs:
 
-- `dist/Selector-portable/Selector.exe` — unzip-and-run
-- `dist/Selector-portable-win64.zip` — same, packed
+- `dist/ImageSelector-portable/ImageSelector.exe` — unzip-and-run
+- `dist/ImageSelector-portable-win64.zip` — same, packed
 
 Installer builds are also produced under `app/src-tauri/target/release/bundle/` when needed.
 

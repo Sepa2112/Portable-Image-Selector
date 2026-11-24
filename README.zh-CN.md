@@ -1,4 +1,4 @@
-# Selector
+# ImageSelector
 
 [English](./README.md) | **中文**
 
@@ -7,7 +7,7 @@
 ## 功能
 
 - 打开本地任意文件夹（无需导入、无图库）
-- 接触印相缩略图 + 大图预览
+- 文件列表 + 大图预览
 - 电脑端以键盘操作为主
 - 保留 / 丢弃 / 1–5 星、撤销、按状态筛选
 - 把「保留」导出到源目录下的 `selected` 文件夹
@@ -41,8 +41,8 @@ build-portable.bat
 
 生成：
 
-- `dist/Selector-portable/Selector.exe` — 解压即用
-- `dist/Selector-portable-win64.zip` — 同内容的压缩包
+- `dist/ImageSelector-portable/ImageSelector.exe` — 解压即用
+- `dist/ImageSelector-portable-win64.zip` — 同内容的压缩包
 
 如需安装包，构建后还会出现在 `app/src-tauri/target/release/bundle/`。
 

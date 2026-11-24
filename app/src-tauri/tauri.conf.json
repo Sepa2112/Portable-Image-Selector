@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Selector",
+  "productName": "ImageSelector",
   "version": "0.1.0",
-  "identifier": "com.selector.desktop",
+  "identifier": "com.imageselector.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Selector · 接触印相",
+        "title": "ImageSelector",
         "width": 1440,
         "height": 900,
         "minWidth": 1100,

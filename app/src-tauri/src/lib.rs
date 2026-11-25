@@ -31,6 +31,7 @@ pub fn run() {
             commands::save_selection,
             commands::reject_file,
             commands::restore_file,
+            commands::check_file,
             commands::read_photo_meta
         ])
         .run(tauri::generate_context!())

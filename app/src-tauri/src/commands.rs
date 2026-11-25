@@ -52,6 +52,27 @@ pub struct ImageEntry {
     pub name: String,
     pub path: String,
     pub size: u64,
+    /// True when the file lives in `_rejected`.
+    pub rejected: bool,
+}
+
+/// Result of a move/restore attempt. `outcome` is one of
+/// `moved` | `already` | `missing` | `conflict`; `path` is the file's
+/// current location (empty when `missing`).
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FileOpResult {
+    pub outcome: String,
+    pub path: String,
+}
+
+/// Where a photo file currently lives. `side` is one of
+/// `root` | `rejected` | `missing`; `path` is None when missing.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLoc {
+    pub side: String,
+    pub path: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -72,12 +93,24 @@ pub struct FileState {
 }
 
 /// List images in the user-selected folder (any path they chose).
+/// Scans the root and `_rejected` so rejected photos survive a reload.
 #[tauri::command]
 pub fn list_images(dir: String) -> Result<Vec<ImageEntry>, String> {
     let base = require_dir(Path::new(&dir))?;
 
     let mut entries = vec![];
-    for entry in fs::read_dir(&base).map_err(|e| e.to_string())? {
+    scan_images(&base, false, &mut entries)?;
+    scan_images(&rejected_dir(&base), true, &mut entries)?;
+    // Root entries first so same-name pairs keep a stable order.
+    entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.rejected.cmp(&b.rejected)));
+    Ok(entries)
+}
+
+fn scan_images(dir: &Path, rejected: bool, entries: &mut Vec<ImageEntry>) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
         if !path.is_file() {
@@ -92,10 +125,10 @@ pub fn list_images(dir: String) -> Result<Vec<ImageEntry>, String> {
             name,
             path: path.to_string_lossy().to_string(),
             size,
+            rejected,
         });
     }
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(entries)
+    Ok(())
 }
 
 /// Load sidecar selection.json from the photo folder.
@@ -121,15 +154,31 @@ pub fn save_selection(dir: String, state: SelectionState) -> Result<String, Stri
 }
 
 /// Move a photo into `<folder>/_rejected` (soft delete).
+/// outcome: `moved` (renamed into `_rejected`; dest gets a timestamp suffix
+/// on name collision), `already` (already there), `missing` (nowhere found).
 #[tauri::command]
-pub fn reject_file(dir: String, file_name: String) -> Result<String, String> {
+pub fn reject_file(dir: String, file_name: String) -> Result<FileOpResult, String> {
     let base = require_dir(Path::new(&dir))?;
     let name = safe_file_name(&file_name)?;
     let src = base.join(name);
-    if !src.is_file() {
-        return Err(format!("文件不存在: {name}"));
-    }
     let dest_dir = rejected_dir(&base);
+    let in_rejected = dest_dir.join(name).is_file();
+
+    if !src.is_file() {
+        return Ok(FileOpResult {
+            outcome: if in_rejected {
+                "already".into()
+            } else {
+                "missing".into()
+            },
+            path: if in_rejected {
+                dest_dir.join(name).to_string_lossy().to_string()
+            } else {
+                String::new()
+            },
+        });
+    }
+
     if !dest_dir.exists() {
         fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
     }
@@ -154,24 +203,73 @@ pub fn reject_file(dir: String, file_name: String) -> Result<String, String> {
         };
     }
     fs::rename(&src, &dest).map_err(|e| format!("移动失败 {name}: {e}"))?;
-    Ok(dest.to_string_lossy().to_string())
+    Ok(FileOpResult {
+        outcome: "moved".into(),
+        path: dest.to_string_lossy().to_string(),
+    })
 }
 
 /// Move a photo back from `<folder>/_rejected` (undo reject).
+/// outcome: `moved`, `already` (already in root), `missing`, `conflict`.
 #[tauri::command]
-pub fn restore_file(dir: String, file_name: String) -> Result<String, String> {
+pub fn restore_file(dir: String, file_name: String) -> Result<FileOpResult, String> {
     let base = require_dir(Path::new(&dir))?;
     let name = safe_file_name(&file_name)?;
     let src = rejected_dir(&base).join(name);
-    if !src.is_file() {
-        return Err(format!("_rejected 中不存在: {name}"));
-    }
     let dest = base.join(name);
-    if dest.exists() {
-        return Err(format!("目标位置已有同名文件: {name}"));
+    let in_root = dest.is_file();
+
+    if !src.is_file() {
+        return Ok(FileOpResult {
+            outcome: if in_root {
+                "already".into()
+            } else {
+                "missing".into()
+            },
+            path: if in_root {
+                dest.to_string_lossy().to_string()
+            } else {
+                String::new()
+            },
+        });
     }
+    if in_root {
+        return Ok(FileOpResult {
+            outcome: "conflict".into(),
+            path: dest.to_string_lossy().to_string(),
+        });
+    }
+
     fs::rename(&src, &dest).map_err(|e| format!("恢复失败 {name}: {e}"))?;
-    Ok(dest.to_string_lossy().to_string())
+    Ok(FileOpResult {
+        outcome: "moved".into(),
+        path: dest.to_string_lossy().to_string(),
+    })
+}
+
+/// Report where a photo file currently lives: `root` | `rejected` | `missing`.
+#[tauri::command]
+pub fn check_file(dir: String, file_name: String) -> Result<FileLoc, String> {
+    let base = require_dir(Path::new(&dir))?;
+    let name = safe_file_name(&file_name)?;
+    let root = base.join(name);
+    if root.is_file() {
+        return Ok(FileLoc {
+            side: "root".into(),
+            path: Some(root.to_string_lossy().to_string()),
+        });
+    }
+    let rej = rejected_dir(&base).join(name);
+    if rej.is_file() {
+        return Ok(FileLoc {
+            side: "rejected".into(),
+            path: Some(rej.to_string_lossy().to_string()),
+        });
+    }
+    Ok(FileLoc {
+        side: "missing".into(),
+        path: None,
+    })
 }
 
 /// Export keepers: copy or move into dest (default `<src>/selected`).
@@ -419,7 +517,10 @@ fn pick_lens(fields: &exif::Exif) -> String {
 pub fn read_photo_meta(dir: String, file_name: String) -> Result<PhotoMeta, String> {
     let base = require_dir(Path::new(&dir))?;
     let name = safe_file_name(&file_name)?;
-    let path = base.join(name);
+    let mut path = base.join(name);
+    if !path.is_file() {
+        path = rejected_dir(&base).join(name);
+    }
     if !path.is_file() {
         return Err(format!("文件不存在: {name}"));
     }
@@ -483,8 +584,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        export_keepers, list_images, load_selection, reject_file, restore_file, save_selection,
-        selection_path, FileState, SelectionState,
+        check_file, export_keepers, list_images, load_selection, read_photo_meta, reject_file,
+        restore_file, save_selection, selection_path, FileState, SelectionState,
     };
 
     fn tmp_photos() -> PathBuf {
@@ -506,11 +607,94 @@ mod tests {
         let dir = tmp_photos();
         let d = dir.to_string_lossy().to_string();
         let out = reject_file(d.clone(), "a.jpg".into()).unwrap();
-        assert!(out.contains("_rejected"));
+        assert_eq!(out.outcome, "moved");
+        assert!(out.path.contains("_rejected"));
         assert!(!dir.join("a.jpg").exists());
         assert!(dir.join("_rejected").join("a.jpg").is_file());
-        restore_file(d.clone(), "a.jpg".into()).unwrap();
+        let back = restore_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(back.outcome, "moved");
         assert!(dir.join("a.jpg").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reject_and_restore_already_and_missing() {
+        let dir = tmp_photos();
+        let d = dir.to_string_lossy().to_string();
+        // missing: never existed anywhere
+        let out = reject_file(d.clone(), "zz.jpg".into()).unwrap();
+        assert_eq!(out.outcome, "missing");
+        assert!(out.path.is_empty());
+        let out = restore_file(d.clone(), "zz.jpg".into()).unwrap();
+        assert_eq!(out.outcome, "missing");
+        // already: file is on the target side
+        let out = reject_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(out.outcome, "moved");
+        let out = reject_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(out.outcome, "already");
+        let out = restore_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(out.outcome, "moved");
+        let out = restore_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(out.outcome, "already");
+        assert!(dir.join("a.jpg").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_conflict_when_same_name_on_both_sides() {
+        let dir = tmp_photos();
+        let d = dir.to_string_lossy().to_string();
+        // Put a same-named copy into _rejected manually.
+        let rej = dir.join("_rejected");
+        fs::create_dir_all(&rej).unwrap();
+        fs::write(rej.join("a.jpg"), b"copy").unwrap();
+        let out = restore_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(out.outcome, "conflict");
+        // Both files untouched.
+        assert!(dir.join("a.jpg").is_file());
+        assert!(rej.join("a.jpg").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reject_moves_with_rename_on_collision() {
+        let dir = tmp_photos();
+        let d = dir.to_string_lossy().to_string();
+        let rej = dir.join("_rejected");
+        fs::create_dir_all(&rej).unwrap();
+        fs::write(rej.join("a.jpg"), b"old").unwrap();
+        let out = reject_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(out.outcome, "moved");
+        // Dest got a timestamp suffix; reported path must reflect the real name.
+        let new_name = std::path::Path::new(&out.path)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert_ne!(new_name, "a.jpg");
+        assert!(rej.join(&new_name).is_file());
+        assert!(rej.join("a.jpg").is_file());
+        // Restoring under the new name works.
+        let back = restore_file(d.clone(), new_name.clone()).unwrap();
+        assert_eq!(back.outcome, "moved");
+        assert!(dir.join(&new_name).is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_file_reports_side() {
+        let dir = tmp_photos();
+        let d = dir.to_string_lossy().to_string();
+        let loc = check_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(loc.side, "root");
+        assert!(loc.path.unwrap().contains("a.jpg"));
+        reject_file(d.clone(), "a.jpg".into()).unwrap();
+        let loc = check_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(loc.side, "rejected");
+        assert!(loc.path.unwrap().contains("_rejected"));
+        let loc = check_file(d.clone(), "zz.jpg".into()).unwrap();
+        assert_eq!(loc.side, "missing");
+        assert!(loc.path.is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -562,18 +746,33 @@ mod tests {
         let dir = tmp_photos();
         let entries = list_images(dir.to_string_lossy().to_string()).unwrap();
         assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|e| !e.rejected));
+        // Rejected photos stay listed (from `_rejected`) after a reload.
+        reject_file(dir.to_string_lossy().to_string(), "a.jpg".into()).unwrap();
+        let entries = list_images(dir.to_string_lossy().to_string()).unwrap();
+        assert_eq!(entries.len(), 2);
+        let a = entries.iter().find(|e| e.name == "a.jpg").unwrap();
+        assert!(a.rejected);
+        assert!(a.path.contains("_rejected"));
+        assert_eq!(entries.iter().find(|e| e.name == "b.jpg").unwrap().rejected, false);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn read_meta_returns_struct() {
         let dir = tmp_photos();
-        let meta = super::read_photo_meta(
-            dir.to_string_lossy().to_string(),
-            "a.jpg".into(),
-        )
-        .unwrap();
+        let meta = read_photo_meta(dir.to_string_lossy().to_string(), "a.jpg".into()).unwrap();
         // fake jpeg has no EXIF — fields stay "—"
+        assert_eq!(meta.iso, "—");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_meta_falls_back_to_rejected() {
+        let dir = tmp_photos();
+        let d = dir.to_string_lossy().to_string();
+        reject_file(d.clone(), "a.jpg".into()).unwrap();
+        let meta = read_photo_meta(d, "a.jpg".into()).unwrap();
         assert_eq!(meta.iso, "—");
         let _ = fs::remove_dir_all(&dir);
     }

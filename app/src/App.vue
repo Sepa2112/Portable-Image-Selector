@@ -19,6 +19,9 @@ import {
   minStars,
   openExportDialog,
   pickFolder,
+  previewError,
+  handlePreviewError,
+  handlePreviewLoad,
   selectPhoto,
   setFilter,
   setStars,
@@ -62,6 +65,11 @@ function resetView() {
   viewScale.value = 1;
   panX.value = 0;
   panY.value = 0;
+}
+
+function onImgLoad() {
+  handlePreviewLoad();
+  clampPan();
 }
 
 /** Max pan so the scaled photo always covers the preview stage. */
@@ -286,16 +294,18 @@ watch(currentId, async () => {
           @dblclick="resetView"
         >
           <img
-            v-if="currentPhoto.src"
+            v-if="currentPhoto.src && !previewError"
             ref="imgEl"
             :src="currentPhoto.src"
             :alt="currentPhoto.name"
             draggable="false"
-            @load="clampPan"
+            @load="onImgLoad"
+            @error="handlePreviewError"
             :style="{
               transform: `translate(${panX}px, ${panY}px) scale(${viewScale})`,
             }"
           />
+          <div v-else-if="previewError" class="empty">无法预览该图片</div>
           <div v-else class="empty">{{ !loaded ? "打开文件夹开始挑选" : counts.total === 0 ? "文件夹里没有图片" : "当前分类暂无图片" }}</div>
         </div>
         <div class="toast" :class="{ show: !!toast }">{{ toast }}</div>

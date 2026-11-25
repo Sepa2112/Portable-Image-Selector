@@ -7,6 +7,19 @@ export interface ImageEntry {
   name: string;
   path: string;
   size: number;
+  rejected: boolean;
+}
+
+/** Result of reject_file / restore_file. */
+export interface FileOpResult {
+  outcome: "moved" | "already" | "missing" | "conflict";
+  path: string;
+}
+
+/** Result of check_file. */
+export interface FileLoc {
+  side: "root" | "rejected" | "missing";
+  path: string | null;
 }
 
 interface FileState {
@@ -50,6 +63,10 @@ export const folderLabel = ref("尚未打开文件夹");
 export const currentDir = ref("");
 export const loaded = ref(false);
 export const loadError = ref("");
+/** Set when a photo exists on disk but its image cannot be decoded (e.g. CR3). */
+export const previewError = ref(false);
+/** Bumped on every img load/error/photo switch; in-flight heals compare against it. */
+let healSeq = 0;
 
 /** Export dialog state */
 export const showExportDialog = ref(false);
@@ -117,6 +134,7 @@ export function showToast(msg: string) {
 
 function setCurrent(id: number) {
   currentId.value = id;
+  previewError.value = false;
   void refreshMeta();
 }
 
@@ -140,6 +158,73 @@ function syncSelection(anchorId: number) {
   }
   if (list.some((p) => p.id === currentId.value)) return;
   setCurrent((list.find((p) => p.id > anchorId) ?? list[0]).id);
+}
+
+/** Drop a photo whose file no longer exists anywhere on disk. */
+function removeGhost(p: Photo) {
+  const idx = photos.findIndex((x) => x.id === p.id);
+  if (idx >= 0) photos.splice(idx, 1);
+  for (let i = undoStack.length - 1; i >= 0; i--) {
+    if (undoStack[i].id === p.id) undoStack.splice(i, 1);
+  }
+  void persistSelection();
+  showToast("文件已不存在，已移出列表");
+  syncSelection(p.id);
+}
+
+/**
+ * img @error handler. Distinguishes "file gone" (drop the entry) from
+ * "file moved sides" (heal src/status) from "exists but undecodable" (overlay).
+ */
+export async function handlePreviewError() {
+  const id = currentId.value;
+  const p = photos.find((x) => x.id === id);
+  if (!p || !currentDir.value) return;
+  const seq = ++healSeq;
+  let loc: FileLoc;
+  try {
+    loc = await invoke<FileLoc>("check_file", {
+      dir: currentDir.value,
+      fileName: p.name,
+    });
+  } catch {
+    return;
+  }
+  // The user may have switched photos or another heal ran while we awaited.
+  if (seq !== healSeq || currentId.value !== id) return;
+
+  if (loc.side === "missing" || !loc.path) {
+    removeGhost(p);
+    return;
+  }
+  const realSrc = convertFileSrc(loc.path);
+  if (realSrc !== p.src) {
+    // Stale src: the file was moved between root and _rejected externally.
+    p.src = realSrc;
+    p.status = alignStatus(loc.side, p.status);
+    void persistSelection();
+    // The status fix may have moved the photo out of the current tab.
+    syncSelection(p.id);
+    return;
+  }
+  // Src already points at the real file but decoding failed (e.g. CR3).
+  previewError.value = true;
+}
+
+/** img @load handler: a successful render invalidates any in-flight heal. */
+export function handlePreviewLoad() {
+  healSeq++;
+  previewError.value = false;
+}
+
+/**
+ * Align status with the on-disk side of a photo (shared by load and self-heal).
+ * `rejected` forces reject; a reject status on the root side degrades to pending.
+ */
+function alignStatus(side: "root" | "rejected", fromSelection?: string): PhotoStatus {
+  if (side === "rejected") return "reject";
+  if (fromSelection === "reject") return "pending";
+  return (fromSelection as PhotoStatus) || "pending";
 }
 
 let metaSeq = 0;
@@ -170,9 +255,16 @@ function pushUndo(id: number, status: PhotoStatus, stars: number) {
 function buildSelection(): SelectionState {
   const files: Record<string, FileState> = {};
   for (const p of photos) {
-    if (p.status !== "pending" || p.stars > 0) {
+    if (p.status === "pending" && p.stars === 0) continue;
+    const cur = files[p.name];
+    if (!cur) {
       files[p.name] = { status: p.status, stars: p.stars };
+      continue;
     }
+    // Same name on both sides: the side forces the rejected copy's status,
+    // so keep the non-reject one and the max star rating.
+    if (cur.status === "reject" && p.status !== "reject") cur.status = p.status;
+    if (p.stars > cur.stars) cur.stars = p.stars;
   }
   return { files };
 }
@@ -209,9 +301,15 @@ export async function loadDir(dir: string) {
         src: convertFileSrc(e.path),
         name: e.name,
         meta: `${(e.size / 1024).toFixed(0)} KB`,
-        status: (st?.status as PhotoStatus) || "pending",
+        status: alignStatus(e.rejected ? "rejected" : "root", st?.status),
         stars: st?.stars ?? 0,
       });
+    }
+    // Drop selection.json keys whose files no longer exist on disk.
+    // persistSelection rebuilds from `photos`, so orphans vanish on rewrite.
+    const names = new Set(photos.map((p) => p.name));
+    if (Object.keys(selection.files ?? {}).some((n) => !names.has(n))) {
+      await persistSelection();
     }
     const list = filteredPhotos.value;
     setCurrent(list[0]?.id ?? 0);
@@ -248,37 +346,55 @@ export async function markStatus(status: PhotoStatus) {
   const p = photos.find((x) => x.id === currentId.value);
   if (!p || !currentDir.value || p.status === status) return;
 
-  if (status === "reject") {
+  if (status === "reject" || p.status === "reject") {
+    const cmd = status === "reject" ? "reject_file" : "restore_file";
+    let r: FileOpResult;
     try {
-      const dest = await invoke<string>("reject_file", {
+      r = await invoke<FileOpResult>(cmd, {
         dir: currentDir.value,
         fileName: p.name,
       });
-      p.src = convertFileSrc(dest);
     } catch (err) {
-      showToast(`丢弃失败：${err}`);
+      showToast(`${status === "reject" ? "丢弃" : "恢复"}失败：${err}`);
       return;
     }
-  } else if (p.status === "reject") {
-    try {
-      const dest = await invoke<string>("restore_file", {
-        dir: currentDir.value,
-        fileName: p.name,
-      });
-      p.src = convertFileSrc(dest);
-    } catch (err) {
-      showToast(`恢复失败：${err}`);
+    if (r.outcome === "missing") {
+      removeGhost(p);
       return;
     }
+    if (r.outcome === "conflict") {
+      showToast("根目录已有同名文件，无法恢复");
+      return;
+    }
+    if (r.outcome === "moved") {
+      // A name collision in `_rejected` may have renamed the file.
+      p.name = r.path.split(/[\\/]/).pop() ?? p.name;
+    }
+    p.src = convertFileSrc(r.path);
+    if (r.outcome === "already") {
+      // File already sits on the target side — align status without an undo
+      // record (rolling back would recreate the disk mismatch).
+      p.status = status;
+      advanceAfterMark(p.id);
+      await persistSelection();
+      showToast("文件已在目标位置，状态已同步");
+      return;
+    }
+    pushUndo(p.id, p.status, p.stars);
+    p.status = status;
+    advanceAfterMark(p.id);
+    await persistSelection();
+    showToast(
+      status === "reject" ? `已移入 _rejected · ${p.name}` : `已保留 ${p.name}`,
+    );
+    return;
   }
 
   pushUndo(p.id, p.status, p.stars);
   p.status = status;
   advanceAfterMark(p.id);
   await persistSelection();
-  showToast(
-    status === "reject" ? `已移入 _rejected · ${p.name}` : `已保留 ${p.name}`,
-  );
+  showToast(`已保留 ${p.name}`);
 }
 
 /**
@@ -314,6 +430,13 @@ export async function setStars(n: number) {
 }
 
 export async function undo() {
+  // Skip stack entries whose photos are already gone.
+  while (
+    undoStack.length &&
+    !photos.some((x) => x.id === undoStack[undoStack.length - 1].id)
+  ) {
+    undoStack.pop();
+  }
   const last = undoStack[undoStack.length - 1];
   if (!last) {
     showToast("没有可撤销的操作");
@@ -327,31 +450,49 @@ export async function undo() {
 
   // Keep the file system in sync with the restored status.
   if (currentDir.value && p.status === "reject" && last.status !== "reject") {
+    let r: FileOpResult;
     try {
-      const dest = await invoke<string>("restore_file", {
+      r = await invoke<FileOpResult>("restore_file", {
         dir: currentDir.value,
         fileName: p.name,
       });
-      p.src = convertFileSrc(dest);
     } catch (err) {
       showToast(`恢复失败：${err}`);
       return;
     }
+    if (r.outcome === "missing") {
+      removeGhost(p);
+      return;
+    }
+    if (r.outcome === "conflict") {
+      showToast("根目录已有同名文件，无法恢复");
+      return;
+    }
+    p.src = convertFileSrc(r.path);
   } else if (
     currentDir.value &&
     p.status !== "reject" &&
     last.status === "reject"
   ) {
+    let r: FileOpResult;
     try {
-      const dest = await invoke<string>("reject_file", {
+      r = await invoke<FileOpResult>("reject_file", {
         dir: currentDir.value,
         fileName: p.name,
       });
-      p.src = convertFileSrc(dest);
     } catch (err) {
       showToast(`丢弃失败：${err}`);
       return;
     }
+    if (r.outcome === "missing") {
+      removeGhost(p);
+      return;
+    }
+    if (r.outcome === "moved") {
+      // A name collision in `_rejected` may have renamed the file.
+      p.name = r.path.split(/[\\/]/).pop() ?? p.name;
+    }
+    p.src = convertFileSrc(r.path);
   }
 
   undoStack.pop();

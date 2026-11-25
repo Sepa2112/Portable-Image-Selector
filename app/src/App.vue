@@ -9,6 +9,7 @@ import {
   exportDest,
   exportableCount,
   exportMode,
+  exportOverwrite,
   filter,
   filteredPhotos,
   folderLabel,
@@ -18,6 +19,7 @@ import {
   photoMeta,
   minStars,
   openExportDialog,
+  pickExportDest,
   pickFolder,
   previewError,
   handlePreviewError,
@@ -419,6 +421,26 @@ watch(currentId, async () => {
         </label>
 
         <label class="field">
+          <span>同名文件</span>
+          <div class="seg">
+            <button
+              type="button"
+              :class="{ active: !exportOverwrite }"
+              @click="exportOverwrite = false"
+            >
+              不覆盖
+            </button>
+            <button
+              type="button"
+              :class="{ active: exportOverwrite }"
+              @click="exportOverwrite = true"
+            >
+              覆盖
+            </button>
+          </div>
+        </label>
+
+        <label class="field">
           <span>最低星级</span>
           <select v-model.number="minStars">
             <option :value="0">不限</option>
@@ -432,11 +454,16 @@ watch(currentId, async () => {
 
         <label class="field">
           <span>导出到</span>
-          <input
-            v-model="exportDest"
-            type="text"
-            placeholder="留空 = 当前目录下的 selected\"
-          />
+          <div class="dest-row">
+            <input
+              v-model="exportDest"
+              type="text"
+              placeholder="留空 = 当前目录下的 selected"
+            />
+            <button type="button" class="btn-ghost" @click="pickExportDest">
+              选择文件夹…
+            </button>
+          </div>
         </label>
 
         <div class="actions">
@@ -1143,6 +1170,21 @@ kbd {
   padding: 0 10px;
   font-family: inherit;
   font-size: 13px;
+}
+.modal .dest-row {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.modal .dest-row input[type="text"] {
+  min-width: 0;
+}
+.modal .dest-row .btn-ghost {
+  flex: 0 0 auto;
+  height: 34px;
+  white-space: nowrap;
 }
 .modal .actions {
   display: flex;

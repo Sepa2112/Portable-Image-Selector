@@ -9,10 +9,23 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("无法解析路径 {}: {e}", path.display()))
 }
 
+/// Windows `canonicalize` returns extended-length paths (`\\?\C:\...`).
+/// Strip that prefix for user-facing messages; keep it for file operations.
+fn display_path(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s.into_owned()
+    }
+}
+
 fn require_dir(path: &Path) -> Result<PathBuf, String> {
     let p = canonical(path)?;
     if !p.is_dir() {
-        return Err(format!("不是文件夹: {}", p.display()));
+        return Err(format!("不是文件夹: {}", display_path(&p)));
     }
     Ok(p)
 }
@@ -272,13 +285,29 @@ pub fn check_file(dir: String, file_name: String) -> Result<FileLoc, String> {
     })
 }
 
+/// Move `from` → `to`. `fs::rename` cannot cross drives on Windows,
+/// so fall back to copy + delete for cross-volume moves.
+fn move_file(from: &Path, to: &Path) -> Result<(), String> {
+    match fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            fs::copy(from, to).map_err(|e| format!("复制失败: {e}"))?;
+            fs::remove_file(from).map_err(|e| format!("已复制但无法删除源文件: {e}"))?;
+            Ok(())
+        }
+    }
+}
+
 /// Export keepers: copy or move into dest (default `<src>/selected`).
+/// `overwrite` (default false): what to do when dest already has the same
+/// file name — false skips the file, true replaces it.
 #[tauri::command]
 pub fn export_keepers(
     src_dir: String,
     dest_dir: Option<String>,
     file_names: Vec<String>,
     mode: Option<String>,
+    overwrite: Option<bool>,
 ) -> Result<String, String> {
     if file_names.is_empty() {
         return Err("没有要导出的文件".into());
@@ -302,7 +331,9 @@ pub fn export_keepers(
     };
 
     let do_move = matches!(mode.as_deref(), Some("move"));
+    let overwrite = overwrite.unwrap_or(false);
     let mut n = 0u32;
+    let mut skipped = 0u32;
     for name in file_names {
         let name = safe_file_name(&name)?;
         let from = src.join(name);
@@ -310,15 +341,23 @@ pub fn export_keepers(
             return Err(format!("文件不存在: {name}"));
         }
         let to = dest.join(name);
+        if !overwrite && to.exists() {
+            skipped += 1;
+            continue;
+        }
         if do_move {
-            fs::rename(&from, &to).map_err(|e| format!("移动失败 {name}: {e}"))?;
+            move_file(&from, &to).map_err(|e| format!("移动失败 {name}: {e}"))?;
         } else {
             fs::copy(&from, &to).map_err(|e| format!("复制失败 {name}: {e}"))?;
         }
         n += 1;
     }
     let verb = if do_move { "移动" } else { "复制" };
-    Ok(format!("{verb} {n} 张到 {}", dest.to_string_lossy()))
+    let mut msg = format!("{verb} {n} 张到 {}", display_path(&dest));
+    if skipped > 0 {
+        msg.push_str(&format!("（跳过 {skipped} 张同名）"));
+    }
+    Ok(msg)
 }
 
 /// Allow WebView to read images from this folder (asset protocol scope).
@@ -581,11 +620,11 @@ pub fn read_photo_meta(dir: String, file_name: String) -> Result<PhotoMeta, Stri
 mod tests {
     use std::collections::HashMap;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::{
-        check_file, export_keepers, list_images, load_selection, read_photo_meta, reject_file,
-        restore_file, save_selection, selection_path, FileState, SelectionState,
+        check_file, display_path, export_keepers, list_images, load_selection, read_photo_meta,
+        reject_file, restore_file, save_selection, selection_path, FileState, SelectionState,
     };
 
     fn tmp_photos() -> PathBuf {
@@ -733,11 +772,73 @@ mod tests {
             Some(dest.to_string_lossy().to_string()),
             vec!["a.jpg".into()],
             Some("move".into()),
+            Some(true),
         )
         .unwrap();
         assert!(msg.contains("移动"));
+        // message must show a plain path, not the `\\?\` verbatim form
+        assert!(!msg.contains(r"\\?\"));
         assert!(!dir.join("a.jpg").exists());
         assert!(dest.join("a.jpg").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn display_path_strips_verbatim_prefix() {
+        let dir = tmp_photos();
+        let shown = display_path(&dir);
+        assert!(!shown.starts_with(r"\\?\"));
+        // the stripped path must still point at the same folder
+        assert!(Path::new(&shown).is_dir());
+        assert_eq!(display_path(Path::new(r"C:\plain\path")), r"C:\plain\path");
+        assert_eq!(display_path(Path::new(r"\\?\C:\x")), r"C:\x");
+        assert_eq!(display_path(Path::new(r"\\?\UNC\srv\share")), r"\\srv\share");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_skips_existing_when_not_overwriting() {
+        let dir = tmp_photos();
+        let d = dir.to_string_lossy().to_string();
+        let dest = dir.join("selected");
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("a.jpg"), b"old").unwrap();
+        let msg = export_keepers(
+            d.clone(),
+            Some(dest.to_string_lossy().to_string()),
+            vec!["a.jpg".into(), "b.jpg".into()],
+            Some("move".into()),
+            Some(false),
+        )
+        .unwrap();
+        // a.jpg skipped (kept in source, dest untouched), b.jpg moved
+        assert!(msg.contains("跳过 1"));
+        assert!(msg.contains("移动 1"));
+        assert_eq!(fs::read(dest.join("a.jpg")).unwrap(), b"old");
+        assert!(dir.join("a.jpg").is_file());
+        assert!(!dir.join("b.jpg").exists());
+        assert!(dest.join("b.jpg").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_overwrites_existing_when_requested() {
+        let dir = tmp_photos();
+        let d = dir.to_string_lossy().to_string();
+        let dest = dir.join("selected");
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("a.jpg"), b"old").unwrap();
+        let msg = export_keepers(
+            d.clone(),
+            Some(dest.to_string_lossy().to_string()),
+            vec!["a.jpg".into()],
+            Some("copy".into()),
+            Some(true),
+        )
+        .unwrap();
+        assert!(msg.contains("复制 1"));
+        assert!(!msg.contains("跳过"));
+        assert_eq!(fs::read(dest.join("a.jpg")).unwrap(), b"fake");
         let _ = fs::remove_dir_all(&dir);
     }
 

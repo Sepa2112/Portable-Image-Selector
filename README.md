@@ -50,14 +50,17 @@ Installer builds are also produced under `app/src-tauri/target/release/bundle/` 
 
 | Key | Action |
 |-----|--------|
-| `←` `→` | Previous / next |
-| `K` | Keep |
+| `←` `→` `↑` `↓` | Previous / next photo |
+| `S` | Keep |
 | `X` | Reject |
+| `R` | Reset to pending |
 | `U` | Undo |
-| `Space` | Toggle 100% zoom |
+| `Space` | Toggle zoom (fit ↔ 200%) |
+| `F` | Fit to window |
 | `1`–`5` | Star rating |
 | `0` | Clear stars |
 | `Enter` | Export keepers |
+| `Esc` | Close dialog |
 
 ## Project layout
 
@@ -66,7 +69,6 @@ app/                 Tauri 2 + Vue 3 desktop app
   src/               Vue UI
   src-tauri/         Rust backend (scan / export)
 prototype/           Early HTML prototype
-design-options/      UI design explorations
 build-portable.bat   Windows portable packaging
 ```
 

@@ -72,6 +72,8 @@ let healSeq = 0;
 export const showExportDialog = ref(false);
 export const exportMode = ref<"copy" | "move">("copy");
 export const exportDest = ref("");
+/** Same-name files in dest: false = skip (default), true = replace. */
+export const exportOverwrite = ref(false);
 export const minStars = ref(0);
 
 /** Theme state */
@@ -538,11 +540,26 @@ export function openExportDialog() {
   exportMode.value = "copy";
   minStars.value = 0;
   exportDest.value = "";
+  exportOverwrite.value = false;
   showExportDialog.value = true;
 }
 
 export function closeExportDialog() {
   showExportDialog.value = false;
+}
+
+export async function pickExportDest() {
+  try {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: "选择导出文件夹",
+    });
+    if (!selected) return;
+    exportDest.value = Array.isArray(selected) ? selected[0] : selected;
+  } catch (err) {
+    showToast(`无法选择文件夹：${err}`);
+  }
 }
 
 export async function confirmExport() {
@@ -563,6 +580,7 @@ export async function confirmExport() {
       destDir: exportDest.value.trim() || null,
       fileNames: keepers.map((p) => p.name),
       mode: exportMode.value,
+      overwrite: exportOverwrite.value,
     });
     showExportDialog.value = false;
     showToast(msg);

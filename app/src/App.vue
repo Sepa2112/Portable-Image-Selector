@@ -129,17 +129,17 @@ function onKey(e: KeyboardEvent) {
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
   const k = e.key.toLowerCase();
 
-  if (e.key === "ArrowLeft") {
+  if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
     e.preventDefault();
     step(-1);
     return;
   }
-  if (e.key === "ArrowRight") {
+  if (e.key === "ArrowRight" || e.key === "ArrowDown") {
     e.preventDefault();
     step(1);
     return;
   }
-  if (k === "k") {
+  if (k === "s") {
     e.preventDefault();
     markStatus("keep");
     return;
@@ -147,6 +147,11 @@ function onKey(e: KeyboardEvent) {
   if (k === "x") {
     e.preventDefault();
     markStatus("reject");
+    return;
+  }
+  if (k === "r") {
+    e.preventDefault();
+    markStatus("pending");
     return;
   }
   if (k === "u") {
@@ -358,9 +363,10 @@ watch(currentId, async () => {
 
     <footer>
       <div class="legend">
-        <span><kbd>←</kbd><kbd>→</kbd> 翻图</span>
-        <span><kbd>K</kbd> 保留</span>
+        <span><kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> 翻图</span>
+        <span><kbd>S</kbd> 保留</span>
         <span><kbd>X</kbd> 丢弃</span>
+        <span><kbd>R</kbd> 重置未定</span>
         <span><kbd>U</kbd> 撤销</span>
         <span><kbd>滚轮</kbd> 缩放</span>
         <span><kbd>拖拽</kbd> 平移</span>

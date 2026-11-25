@@ -375,33 +375,43 @@ export async function markStatus(status: PhotoStatus) {
       // File already sits on the target side — align status without an undo
       // record (rolling back would recreate the disk mismatch).
       p.status = status;
-      advanceAfterMark(p.id);
+      advanceAfterMark(p.id, status);
       await persistSelection();
       showToast("文件已在目标位置，状态已同步");
       return;
     }
     pushUndo(p.id, p.status, p.stars);
     p.status = status;
-    advanceAfterMark(p.id);
+    advanceAfterMark(p.id, status);
     await persistSelection();
-    showToast(
-      status === "reject" ? `已移入 _rejected · ${p.name}` : `已保留 ${p.name}`,
-    );
+    showToast(markToast(status, p.name));
     return;
   }
 
   pushUndo(p.id, p.status, p.stars);
   p.status = status;
-  advanceAfterMark(p.id);
+  advanceAfterMark(p.id, status);
   await persistSelection();
-  showToast(`已保留 ${p.name}`);
+  showToast(markToast(status, p.name));
+}
+
+function markToast(status: PhotoStatus, name: string): string {
+  if (status === "reject") return `已移入 _rejected · ${name}`;
+  if (status === "keep") return `已保留 ${name}`;
+  return `已重置为未定 · ${name}`;
 }
 
 /**
  * Pick the next photo after a mark, in the same synchronous block as the
  * status change so Vue never renders a frame with a stale selection.
+ * Reset (→ pending) keeps the photo selected while it is still visible in
+ * the current tab; triage marks (keep/reject) advance to the next pending.
  */
-function advanceAfterMark(markedId: number) {
+function advanceAfterMark(markedId: number, status: PhotoStatus) {
+  if (status === "pending") {
+    syncSelection(markedId);
+    return;
+  }
   const list = filteredPhotos.value;
   if (!list.length) {
     clearSelection();

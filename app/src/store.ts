@@ -79,17 +79,15 @@ const emptyPhoto: Photo = {
   stars: 0,
 };
 
-export const currentPhoto = computed<Photo>(
-  () =>
-    photos.find((p) => p.id === currentId.value) ??
-    photos[0] ??
-    emptyPhoto,
-);
-
 export const filteredPhotos = computed(() => {
   if (filter.value === "all") return photos;
   return photos.filter((p) => p.status === filter.value);
 });
+
+/** Invariant: currentId is either 0 (no selection) or an id inside filteredPhotos. */
+export const currentPhoto = computed<Photo>(
+  () => filteredPhotos.value.find((p) => p.id === currentId.value) ?? emptyPhoto,
+);
 
 export const counts = computed(() => {
   const keep = photos.filter((p) => p.status === "keep").length;
@@ -117,24 +115,50 @@ export function showToast(msg: string) {
   }, 2200);
 }
 
-export function selectPhoto(id: number) {
+function setCurrent(id: number) {
   currentId.value = id;
   void refreshMeta();
 }
 
+export function selectPhoto(id: number) {
+  setCurrent(id);
+}
+
+function clearSelection() {
+  setCurrent(0);
+}
+
+/**
+ * After a photo leaves the current tab, select the next item inside the tab
+ * (by id order, wrapping to the first). Clears the selection when the tab is empty.
+ */
+function syncSelection(anchorId: number) {
+  const list = filteredPhotos.value;
+  if (!list.length) {
+    clearSelection();
+    return;
+  }
+  if (list.some((p) => p.id === currentId.value)) return;
+  setCurrent((list.find((p) => p.id > anchorId) ?? list[0]).id);
+}
+
+let metaSeq = 0;
+
 async function refreshMeta() {
-  const p = photos.find((x) => x.id === currentId.value);
+  const seq = ++metaSeq;
+  const p = filteredPhotos.value.find((x) => x.id === currentId.value);
   if (!p || !currentDir.value) {
     photoMeta.value = { ...emptyMeta };
     return;
   }
   try {
-    photoMeta.value = await invoke<PhotoMeta>("read_photo_meta", {
+    const meta = await invoke<PhotoMeta>("read_photo_meta", {
       dir: currentDir.value,
       fileName: p.name,
     });
+    if (seq === metaSeq) photoMeta.value = meta;
   } catch {
-    photoMeta.value = { ...emptyMeta };
+    if (seq === metaSeq) photoMeta.value = { ...emptyMeta };
   }
 }
 
@@ -171,7 +195,9 @@ export async function loadDir(dir: string) {
     await invoke<string>("allow_read_dir", { dir });
     const entries = await invoke<ImageEntry[]>("list_images", { dir });
     const selection = await invoke<SelectionState>("load_selection", { dir });
+    const isNewDir = dir !== currentDir.value;
     currentDir.value = dir;
+    if (isNewDir) filter.value = "all";
     folderLabel.value = dir;
     photos.splice(0, photos.length);
     undoStack.splice(0, undoStack.length);
@@ -187,9 +213,9 @@ export async function loadDir(dir: string) {
         stars: st?.stars ?? 0,
       });
     }
-    currentId.value = photos[0]?.id ?? 0;
+    const list = filteredPhotos.value;
+    setCurrent(list[0]?.id ?? 0);
     loaded.value = true;
-    await refreshMeta();
     showToast(
       photos.length
         ? `已加载 ${photos.length} 张`
@@ -220,43 +246,62 @@ export async function pickFolder() {
 /** Move file to `_rejected`, or restore on undo. */
 export async function markStatus(status: PhotoStatus) {
   const p = photos.find((x) => x.id === currentId.value);
-  if (!p || !currentDir.value) return;
+  if (!p || !currentDir.value || p.status === status) return;
 
   if (status === "reject") {
     try {
-      await invoke("reject_file", {
+      const dest = await invoke<string>("reject_file", {
         dir: currentDir.value,
         fileName: p.name,
       });
+      p.src = convertFileSrc(dest);
     } catch (err) {
       showToast(`丢弃失败：${err}`);
       return;
     }
-    pushUndo(p.id, p.status, p.stars);
-    p.status = "reject";
-    await persistSelection();
-    showToast(`已移入 _rejected · ${p.name}`);
-    window.setTimeout(() => {
-      const idx = photos.findIndex((x) => x.id === currentId.value);
-      const next =
-        photos.slice(idx + 1).find((x) => x.status === "pending") ??
-        photos.find((x) => x.status === "pending");
-      if (next) selectPhoto(next.id);
-    }, 120);
-    return;
+  } else if (p.status === "reject") {
+    try {
+      const dest = await invoke<string>("restore_file", {
+        dir: currentDir.value,
+        fileName: p.name,
+      });
+      p.src = convertFileSrc(dest);
+    } catch (err) {
+      showToast(`恢复失败：${err}`);
+      return;
+    }
   }
 
   pushUndo(p.id, p.status, p.stars);
   p.status = status;
+  advanceAfterMark(p.id);
   await persistSelection();
-  showToast(`已保留 ${p.name}`);
-  window.setTimeout(() => {
-    const idx = photos.findIndex((x) => x.id === currentId.value);
+  showToast(
+    status === "reject" ? `已移入 _rejected · ${p.name}` : `已保留 ${p.name}`,
+  );
+}
+
+/**
+ * Pick the next photo after a mark, in the same synchronous block as the
+ * status change so Vue never renders a frame with a stale selection.
+ */
+function advanceAfterMark(markedId: number) {
+  const list = filteredPhotos.value;
+  if (!list.length) {
+    clearSelection();
+    return;
+  }
+  if (list.some((x) => x.id === markedId)) {
+    // Still visible (filter === "all"): triage semantics — jump to the next
+    // pending photo (wrapping to the first one); stay put when none remain.
+    const idx = list.findIndex((x) => x.id === markedId);
     const next =
-      photos.slice(idx + 1).find((x) => x.status === "pending") ??
-      photos.find((x) => x.status === "pending");
-    if (next) selectPhoto(next.id);
-  }, 120);
+      list.slice(idx + 1).find((x) => x.status === "pending") ??
+      list.find((x) => x.status === "pending");
+    if (next) setCurrent(next.id);
+    return;
+  }
+  syncSelection(markedId);
 }
 
 export async function setStars(n: number) {
@@ -269,32 +314,56 @@ export async function setStars(n: number) {
 }
 
 export async function undo() {
-  const last = undoStack.pop();
+  const last = undoStack[undoStack.length - 1];
   if (!last) {
     showToast("没有可撤销的操作");
     return;
   }
   const p = photos.find((x) => x.id === last.id);
-  if (!p) return;
+  if (!p) {
+    undoStack.pop();
+    return;
+  }
 
-  // If file was moved to _rejected, bring it back first.
-  if (p.status === "reject" && last.status !== "reject" && currentDir.value) {
+  // Keep the file system in sync with the restored status.
+  if (currentDir.value && p.status === "reject" && last.status !== "reject") {
     try {
-      await invoke("restore_file", {
+      const dest = await invoke<string>("restore_file", {
         dir: currentDir.value,
         fileName: p.name,
       });
+      p.src = convertFileSrc(dest);
     } catch (err) {
       showToast(`恢复失败：${err}`);
       return;
     }
+  } else if (
+    currentDir.value &&
+    p.status !== "reject" &&
+    last.status === "reject"
+  ) {
+    try {
+      const dest = await invoke<string>("reject_file", {
+        dir: currentDir.value,
+        fileName: p.name,
+      });
+      p.src = convertFileSrc(dest);
+    } catch (err) {
+      showToast(`丢弃失败：${err}`);
+      return;
+    }
   }
 
+  undoStack.pop();
   p.status = last.status;
   p.stars = last.stars;
-  currentId.value = last.id;
   await persistSelection();
   showToast("已撤销");
+  if (filteredPhotos.value.some((x) => x.id === last.id)) {
+    setCurrent(last.id);
+  } else {
+    syncSelection(last.id);
+  }
 }
 
 export function step(delta: number) {
@@ -357,9 +426,11 @@ export async function confirmExport() {
 export function setFilter(key: FilterKey) {
   filter.value = key;
   const list = filteredPhotos.value;
-  if (list.length && !list.some((p) => p.id === currentId.value)) {
-    currentId.value = list[0].id;
+  if (!list.length) {
+    clearSelection();
+    return;
   }
+  if (!list.some((p) => p.id === currentId.value)) setCurrent(list[0].id);
 }
 
 export { photos };

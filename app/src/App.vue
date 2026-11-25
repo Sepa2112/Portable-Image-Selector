@@ -13,11 +13,11 @@ import {
   filteredPhotos,
   folderLabel,
   loadError,
+  loaded,
   markStatus,
   photoMeta,
   minStars,
   openExportDialog,
-  photos,
   pickFolder,
   selectPhoto,
   setFilter,
@@ -296,7 +296,7 @@ watch(currentId, async () => {
               transform: `translate(${panX}px, ${panY}px) scale(${viewScale})`,
             }"
           />
-          <div v-else class="empty">打开文件夹开始挑选</div>
+          <div v-else class="empty">{{ !loaded ? "打开文件夹开始挑选" : counts.total === 0 ? "文件夹里没有图片" : "当前分类暂无图片" }}</div>
         </div>
         <div class="toast" :class="{ show: !!toast }">{{ toast }}</div>
       </div>
@@ -332,7 +332,7 @@ watch(currentId, async () => {
       </div>
       <div class="strip">
         <div
-          v-for="p in photos"
+          v-for="p in filteredPhotos"
           :key="p.id"
           class="thumb"
           :class="{ current: p.id === currentPhoto.id }"
@@ -370,7 +370,7 @@ watch(currentId, async () => {
       </div>
       <div class="counts">
         未定 {{ counts.pending }} · 保留 {{ counts.keep }} · 丢弃 {{ counts.reject }} ·
-        {{ currentPhoto.id + 1 }}/{{ counts.total }}
+        {{ currentPhoto.id || "—" }}/{{ counts.total }}
       </div>
     </footer>
 

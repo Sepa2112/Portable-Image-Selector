@@ -39,6 +39,112 @@ fn is_image_name(name: &str) -> bool {
     .any(|ext| lower.ends_with(ext))
 }
 
+/// Camera RAW formats and metadata sidecars that belong to a photo:
+/// whenever the photo (a previewable image) moves, these follow so a
+/// RAW+JPG pair is never split across folders.
+const COMPANION_EXTS: &[&str] = &[
+    ".nef", ".nrw", // Nikon
+    ".cr2", ".cr3", ".crw", // Canon
+    ".arw", ".srf", ".sr2", // Sony
+    ".orf", ".rw2", ".raf", // OM / Panasonic / Fujifilm
+    ".pef", ".dng", ".srw", ".mrw", ".raw", ".rwl", ".3fr", ".erf", ".kdc", ".mdc", ".mef",
+    ".mos", ".iiq", // other RAW
+    ".xmp", ".aae", // metadata sidecars
+];
+
+fn is_companion_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    COMPANION_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+/// ASCII-lowercased file stem, so `A.JPG` and `a.NEF` group together.
+fn stem_lower(name: &str) -> String {
+    Path::new(name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// Companion files of `primary_name` in `dir`: same stem, companion
+/// extension. Excludes the primary itself (case-insensitive, Windows).
+fn find_companions(dir: &Path, primary_name: &str) -> Vec<String> {
+    let want = stem_lower(primary_name);
+    if want.is_empty() {
+        return vec![];
+    }
+    let mut out = vec![];
+    let Ok(read) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in read.flatten() {
+        if !entry.path().is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.eq_ignore_ascii_case(primary_name) {
+            continue;
+        }
+        if is_companion_name(&name) && stem_lower(&name) == want {
+            out.push(name);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Destination names for a primary + its companions moving into `dest_dir`.
+/// Returns (src_name, dest_name) for every member. If any destination is
+/// taken, the whole group shares a fresh stem (`{stem}_{unix_secs}`, bumped
+/// until free) so renamed pairs stay matched; each member keeps its own
+/// extension. The primary must be members[0].
+fn plan_group_dests(
+    dest_dir: &Path,
+    members: &[String],
+    primary_name: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let any_collision = members
+        .iter()
+        .any(|m| dest_dir.join(m).exists());
+    if !any_collision {
+        return Ok(members.iter().map(|m| (m.clone(), m.clone())).collect());
+    }
+    let stem = Path::new(primary_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "img".into());
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    for n in 0..100u32 {
+        let new_stem = if n == 0 {
+            format!("{stem}_{ts}")
+        } else {
+            format!("{stem}_{ts}_{n}")
+        };
+        let taken = members.iter().any(|m| {
+            dest_dir
+                .join(dest_name_for(m, &new_stem))
+                .exists()
+        });
+        if !taken {
+            return Ok(members
+                .iter()
+                .map(|m| (m.clone(), dest_name_for(m, &new_stem)))
+                .collect());
+        }
+    }
+    Err(format!("无法为 {primary_name} 找到可用的目标名"))
+}
+
+/// Same extension as `name`, but under `new_stem` (no extension → bare stem).
+fn dest_name_for(name: &str, new_stem: &str) -> String {
+    match Path::new(name).extension() {
+        Some(ext) => format!("{new_stem}.{}", ext.to_string_lossy()),
+        None => new_stem.to_string(),
+    }
+}
+
 fn safe_file_name(name: &str) -> Result<&str, String> {
     if name.is_empty()
         || name.contains('/')
@@ -166,9 +272,30 @@ pub fn save_selection(dir: String, state: SelectionState) -> Result<String, Stri
     Ok(path.to_string_lossy().to_string())
 }
 
-/// Move a photo into `<folder>/_rejected` (soft delete).
-/// outcome: `moved` (renamed into `_rejected`; dest gets a timestamp suffix
-/// on name collision), `already` (already there), `missing` (nowhere found).
+/// Move every (src, dest) pair in order; on the first failure, roll back
+/// the ones already moved so a reject/restore never splits a RAW+JPG group.
+fn move_group(pairs: &[(PathBuf, PathBuf)], verb: &str) -> Result<(), String> {
+    let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (src, dest) in pairs {
+        if let Err(e) = fs::rename(src, dest) {
+            for (s, d) in done.iter().rev() {
+                let _ = fs::rename(d, s);
+            }
+            let n = src
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            return Err(format!("{verb}失败 {n}: {e}"));
+        }
+        done.push((src.clone(), dest.clone()));
+    }
+    Ok(())
+}
+
+/// Move a photo (with its RAW/sidecar companions) into `<folder>/_rejected`.
+/// outcome: `moved` (renamed into `_rejected`; the whole group gets a
+/// timestamp-suffixed stem on name collision), `already` (already there),
+/// `missing` (nowhere found). `already`/`missing` leave companions untouched.
 #[tauri::command]
 pub fn reject_file(dir: String, file_name: String) -> Result<FileOpResult, String> {
     let base = require_dir(Path::new(&dir))?;
@@ -195,40 +322,30 @@ pub fn reject_file(dir: String, file_name: String) -> Result<FileOpResult, Strin
     if !dest_dir.exists() {
         fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
     }
-    let mut dest = dest_dir.join(name);
-    if dest.exists() {
-        let stem = Path::new(name)
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "img".into());
-        let ext = Path::new(name)
-            .extension()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        dest = if ext.is_empty() {
-            dest_dir.join(format!("{stem}_{ts}"))
-        } else {
-            dest_dir.join(format!("{stem}_{ts}.{ext}"))
-        };
-    }
-    fs::rename(&src, &dest).map_err(|e| format!("移动失败 {name}: {e}"))?;
+    let mut members = vec![name.to_string()];
+    members.extend(find_companions(&base, name));
+    let planned = plan_group_dests(&dest_dir, &members, name)?;
+    let pairs: Vec<(PathBuf, PathBuf)> = planned
+        .iter()
+        .map(|(s, d)| (base.join(s), dest_dir.join(d)))
+        .collect();
+    move_group(&pairs, "移动")?;
     Ok(FileOpResult {
         outcome: "moved".into(),
-        path: dest.to_string_lossy().to_string(),
+        path: pairs[0].1.to_string_lossy().to_string(),
     })
 }
 
-/// Move a photo back from `<folder>/_rejected` (undo reject).
+/// Move a photo (with its companions) back from `<folder>/_rejected`.
 /// outcome: `moved`, `already` (already in root), `missing`, `conflict`.
+/// Conflicts when any group member's name is already taken in root, so a
+/// group is restored whole or not at all.
 #[tauri::command]
 pub fn restore_file(dir: String, file_name: String) -> Result<FileOpResult, String> {
     let base = require_dir(Path::new(&dir))?;
     let name = safe_file_name(&file_name)?;
-    let src = rejected_dir(&base).join(name);
+    let rej = rejected_dir(&base);
+    let src = rej.join(name);
     let dest = base.join(name);
     let in_root = dest.is_file();
 
@@ -246,14 +363,21 @@ pub fn restore_file(dir: String, file_name: String) -> Result<FileOpResult, Stri
             },
         });
     }
-    if in_root {
+
+    let mut members = vec![name.to_string()];
+    members.extend(find_companions(&rej, name));
+    if members.iter().any(|m| base.join(m).is_file()) {
         return Ok(FileOpResult {
             outcome: "conflict".into(),
             path: dest.to_string_lossy().to_string(),
         });
     }
 
-    fs::rename(&src, &dest).map_err(|e| format!("恢复失败 {name}: {e}"))?;
+    let pairs: Vec<(PathBuf, PathBuf)> = members
+        .iter()
+        .map(|m| (rej.join(m), base.join(m)))
+        .collect();
+    move_group(&pairs, "恢复")?;
     Ok(FileOpResult {
         outcome: "moved".into(),
         path: dest.to_string_lossy().to_string(),
@@ -298,9 +422,10 @@ fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     }
 }
 
-/// Export keepers: copy or move into dest (default `<src>/selected`).
-/// `overwrite` (default false): what to do when dest already has the same
-/// file name — false skips the file, true replaces it.
+/// Export keepers: copy or move into dest (default `<src>/selected`),
+/// carrying each photo's RAW/sidecar companions so pairs stay together.
+/// `overwrite` (default false): what to do when dest already has any of
+/// the group's names — false skips the whole group, true replaces them.
 #[tauri::command]
 pub fn export_keepers(
     src_dir: String,
@@ -334,21 +459,33 @@ pub fn export_keepers(
     let overwrite = overwrite.unwrap_or(false);
     let mut n = 0u32;
     let mut skipped = 0u32;
+    let mut companions = 0u32;
     for name in file_names {
         let name = safe_file_name(&name)?;
         let from = src.join(name);
         if !from.is_file() {
             return Err(format!("文件不存在: {name}"));
         }
-        let to = dest.join(name);
-        if !overwrite && to.exists() {
+        let mut members = vec![name.to_string()];
+        members.extend(find_companions(&src, name));
+        if !overwrite && members.iter().any(|m| dest.join(m).exists()) {
             skipped += 1;
             continue;
         }
-        if do_move {
-            move_file(&from, &to).map_err(|e| format!("移动失败 {name}: {e}"))?;
-        } else {
-            fs::copy(&from, &to).map_err(|e| format!("复制失败 {name}: {e}"))?;
+        for (i, m) in members.iter().enumerate() {
+            let f = src.join(m);
+            if !f.is_file() {
+                continue;
+            }
+            let t = dest.join(m);
+            if do_move {
+                move_file(&f, &t).map_err(|e| format!("移动失败 {m}: {e}"))?;
+            } else {
+                fs::copy(&f, &t).map_err(|e| format!("复制失败 {m}: {e}"))?;
+            }
+            if i > 0 {
+                companions += 1;
+            }
         }
         n += 1;
     }
@@ -356,6 +493,9 @@ pub fn export_keepers(
     let mut msg = format!("{verb} {n} 张到 {}", display_path(&dest));
     if skipped > 0 {
         msg.push_str(&format!("（跳过 {skipped} 张同名）"));
+    }
+    if companions > 0 {
+        msg.push_str(&format!("（含 {companions} 个附属文件）"));
     }
     Ok(msg)
 }
@@ -623,8 +763,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        check_file, display_path, export_keepers, list_images, load_selection, read_photo_meta,
-        reject_file, restore_file, save_selection, selection_path, FileState, SelectionState,
+        check_file, display_path, export_keepers, find_companions, list_images, load_selection,
+        plan_group_dests, read_photo_meta, reject_file, restore_file, save_selection,
+        selection_path, FileState, SelectionState,
     };
 
     fn tmp_photos() -> PathBuf {
@@ -875,6 +1016,220 @@ mod tests {
         reject_file(d.clone(), "a.jpg".into()).unwrap();
         let meta = read_photo_meta(d, "a.jpg".into()).unwrap();
         assert_eq!(meta.iso, "—");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_companions_matches_raw_sidecars_case_insensitive() {
+        let dir = tmp_photos();
+        fs::write(dir.join("a.NEF"), b"raw").unwrap();
+        fs::write(dir.join("A.XMP"), b"side").unwrap();
+        fs::write(dir.join("a.png"), b"other-image").unwrap();
+        let mut got = find_companions(&dir, "A.JPG");
+        got.sort();
+        assert_eq!(got, vec!["A.XMP".to_string(), "a.NEF".to_string()]);
+        // No companions for b.jpg.
+        assert!(find_companions(&dir, "b.jpg").is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reject_moves_companions_with_primary() {
+        let dir = tmp_photos();
+        fs::write(dir.join("a.NEF"), b"raw").unwrap();
+        fs::write(dir.join("a.xmp"), b"side").unwrap();
+        let d = dir.to_string_lossy().to_string();
+        let out = reject_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(out.outcome, "moved");
+        let rej = dir.join("_rejected");
+        assert!(rej.join("a.jpg").is_file());
+        assert!(rej.join("a.NEF").is_file());
+        assert!(rej.join("a.xmp").is_file());
+        assert!(!dir.join("a.NEF").exists());
+        // Untouched photo with no companions.
+        assert!(dir.join("b.jpg").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reject_renames_whole_group_on_collision() {
+        let dir = tmp_photos();
+        fs::write(dir.join("a.NEF"), b"raw").unwrap();
+        fs::write(dir.join("a.xmp"), b"side").unwrap();
+        // Only the companion collides in `_rejected` — the whole group renames.
+        let rej = dir.join("_rejected");
+        fs::create_dir_all(&rej).unwrap();
+        fs::write(rej.join("a.NEF"), b"old").unwrap();
+        let d = dir.to_string_lossy().to_string();
+        let out = reject_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(out.outcome, "moved");
+        let new_name = out.path.rsplit(['\\', '/']).next().unwrap().to_string();
+        assert_ne!(new_name, "a.jpg");
+        let stem = new_name.trim_end_matches(".jpg").to_string();
+        assert!(rej.join(&new_name).is_file());
+        assert!(rej.join(format!("{stem}.NEF")).is_file());
+        assert!(rej.join(format!("{stem}.xmp")).is_file());
+        // Old colliding file untouched.
+        assert_eq!(fs::read(rej.join("a.NEF")).unwrap(), b"old");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reject_already_or_missing_leaves_companions() {
+        let dir = tmp_photos();
+        fs::write(dir.join("a.NEF"), b"raw").unwrap();
+        let d = dir.to_string_lossy().to_string();
+        // missing: no zz.jpg anywhere — companions untouched.
+        let out = reject_file(d.clone(), "zz.jpg".into()).unwrap();
+        assert_eq!(out.outcome, "missing");
+        assert!(dir.join("a.NEF").is_file());
+        // already: a.jpg sits in `_rejected` and root's copy is gone —
+        // the orphan a.NEF stays in root.
+        fs::remove_file(dir.join("a.jpg")).unwrap();
+        let rej = dir.join("_rejected");
+        fs::create_dir_all(&rej).unwrap();
+        fs::write(rej.join("a.jpg"), b"copy").unwrap();
+        let out = reject_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(out.outcome, "already");
+        assert!(dir.join("a.NEF").is_file());
+        assert!(!rej.join("a.NEF").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_moves_companions_back() {
+        let dir = tmp_photos();
+        fs::write(dir.join("a.NEF"), b"raw").unwrap();
+        fs::write(dir.join("a.xmp"), b"side").unwrap();
+        let d = dir.to_string_lossy().to_string();
+        reject_file(d.clone(), "a.jpg".into()).unwrap();
+        let back = restore_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(back.outcome, "moved");
+        assert!(dir.join("a.jpg").is_file());
+        assert!(dir.join("a.NEF").is_file());
+        assert!(dir.join("a.xmp").is_file());
+        assert!(!dir.join("_rejected").join("a.NEF").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_conflicts_if_any_member_exists_in_root() {
+        let dir = tmp_photos();
+        fs::write(dir.join("a.NEF"), b"raw").unwrap();
+        let rej = dir.join("_rejected");
+        fs::create_dir_all(&rej).unwrap();
+        // The group sits in `_rejected`...
+        fs::rename(dir.join("a.jpg"), rej.join("a.jpg")).unwrap();
+        fs::write(rej.join("a.NEF"), b"copy").unwrap();
+        // ...but root already holds a stray a.NEF — companion name taken.
+        let d = dir.to_string_lossy().to_string();
+        let out = restore_file(d.clone(), "a.jpg".into()).unwrap();
+        assert_eq!(out.outcome, "conflict");
+        assert!(rej.join("a.jpg").is_file());
+        assert!(rej.join("a.NEF").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_carries_companions_and_reports_count() {
+        let dir = tmp_photos();
+        fs::write(dir.join("a.NEF"), b"raw").unwrap();
+        fs::write(dir.join("a.xmp"), b"side").unwrap();
+        let dest = dir.join("out");
+        fs::create_dir_all(&dest).unwrap();
+        let msg = export_keepers(
+            dir.to_string_lossy().to_string(),
+            Some(dest.to_string_lossy().to_string()),
+            vec!["a.jpg".into(), "b.jpg".into()],
+            Some("copy".into()),
+            Some(false),
+        )
+        .unwrap();
+        assert!(msg.contains("2 张"));
+        assert!(msg.contains("含 2 个附属文件"));
+        assert!(dest.join("a.jpg").is_file());
+        assert!(dest.join("a.NEF").is_file());
+        assert!(dest.join("a.xmp").is_file());
+        assert!(dest.join("b.jpg").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_skips_whole_group_on_any_dest_collision() {
+        let dir = tmp_photos();
+        fs::write(dir.join("a.NEF"), b"raw").unwrap();
+        fs::write(dir.join("a.xmp"), b"side").unwrap();
+        let dest = dir.join("out");
+        fs::create_dir_all(&dest).unwrap();
+        // Only a companion name collides — the whole a-group is skipped.
+        fs::write(dest.join("a.NEF"), b"old").unwrap();
+        export_keepers(
+            dir.to_string_lossy().to_string(),
+            Some(dest.to_string_lossy().to_string()),
+            vec!["a.jpg".into(), "b.jpg".into()],
+            Some("copy".into()),
+            Some(false),
+        )
+        .unwrap();
+        assert!(!dest.join("a.jpg").exists());
+        assert!(!dest.join("a.xmp").exists());
+        assert_eq!(fs::read(dest.join("a.NEF")).unwrap(), b"old");
+        assert!(dest.join("b.jpg").is_file());
+        // Sources untouched (copy mode).
+        assert!(dir.join("a.jpg").is_file());
+        assert!(dir.join("a.NEF").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_missing_primary_errors_with_companions_present() {
+        let dir = tmp_photos();
+        fs::write(dir.join("a.NEF"), b"raw").unwrap();
+        let dest = dir.join("out");
+        fs::create_dir_all(&dest).unwrap();
+        let err = export_keepers(
+            dir.to_string_lossy().to_string(),
+            Some(dest.to_string_lossy().to_string()),
+            vec!["zz.jpg".into()],
+            Some("copy".into()),
+            Some(false),
+        )
+        .unwrap_err();
+        assert!(err.contains("zz.jpg"));
+        assert!(!dest.join("zz.jpg").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn group_dest_stem_bumps_until_free() {
+        let dir = tmp_photos();
+        let dest = dir.join("_rejected");
+        fs::create_dir_all(&dest).unwrap();
+        // Whole group would collide (a.jpg taken) and every timestamp
+        // candidate around "now" is taken too → force the _n bump.
+        fs::write(dest.join("a.jpg"), b"old").unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        for t in (now - 6)..=(now + 6) {
+            fs::write(dest.join(format!("a_{t}.jpg")), b"old").unwrap();
+        }
+        let members = vec!["a.jpg".to_string(), "a.NEF".to_string()];
+        let pairs = plan_group_dests(&dest, &members, "a.jpg").unwrap();
+        assert_eq!(pairs.len(), 2);
+        assert_ne!(pairs[0].1, "a.jpg");
+        // Both share one fresh stem and keep their extensions.
+        let stem = Path::new(&pairs[0].1)
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(stem.starts_with("a_"));
+        assert!(stem.ends_with("_1"), "expected bump past the taken base name: {stem}");
+        assert_eq!(pairs[1].1, format!("{stem}.NEF"));
+        // No planned dest is taken.
+        assert!(pairs.iter().all(|(_, d)| !dest.join(d).exists()));
         let _ = fs::remove_dir_all(&dir);
     }
 }
